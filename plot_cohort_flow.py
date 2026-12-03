@@ -1,142 +1,103 @@
-"""Draw the study flow using the reported screening counts and analysis plan."""
+"""Draw the six-stage source screen and the fixed-landmark analysis cohorts."""
 from pathlib import Path
-import argparse
 import json
-
+import sys
 import matplotlib
-matplotlib.use("Agg")
-from matplotlib import pyplot as plt
-from matplotlib.patches import FancyBboxPatch, FancyArrowPatch, Rectangle
+matplotlib.use('Agg')
+from matplotlib import pyplot as plt, font_manager
+from matplotlib.patches import FancyBboxPatch, FancyArrowPatch
+import pandas as pd
+from subprocess import check_output
 
-parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument('results', type=Path)
-parser.add_argument('output', type=Path)
-parser.add_argument('--preview', action='store_true', help='Also write a PNG preview')
-args = parser.parse_args()
-out = args.output
-counts = json.loads((args.results/"landmark_counts.json").read_text())
-out.mkdir(parents=True, exist_ok=True)
-(out/'TIFF').mkdir(exist_ok=True)
-
-plt.rcParams.update({'font.family': 'Times New Roman', 'svg.fonttype': 'none'})
-width, height = 530, 475
-fig = plt.figure(figsize=(width/72,height/72), facecolor='white')
-ax = fig.add_axes((0,0,1,1), xlim=(0,width), ylim=(height,0))
-ax.axis('off')
-ink = '#142b3d'
-muted = '#465b6b'
-blue = ('#386d98','#e8f2fa','#f6faff')
-teal = ('#326e67','#e6f4ef','#f5faf8')
-indigo = ('#5b6091','#edecf8','#f8f8fc')
-neutral = ('#78858d','#eef1f3','#f8f9fa')
-
-def rounded(x,y,w,h,face,edge,lw=.75,r=5):
+results, folder = map(Path, sys.argv[1:3])
+(folder/'TIFF').mkdir(parents=True, exist_ok=True)
+(folder/'preview').mkdir(exist_ok=True)
+for name in set(check_output(['fc-list','-f','%{file}\n','Times New Roman'],text=True).splitlines()):
+    font_manager.fontManager.addfont(name)
+plt.rcParams.update({'font.family':'Times New Roman','svg.fonttype':'none','font.size':10.8})
+counts = json.loads((results/'landmark_counts.json').read_text())
+checks=json.loads((results/'screening_checks.json').read_text())
+second = json.loads((results/'secondary_counts.json').read_text())
+source = pd.read_excel('input/model222.xlsx')
+steps = checks['reconstructed_source_screen_counts']
+assert source.ID.is_unique and len(source) == steps[-1]
+d = source['入组当次诊断'].value_counts()
+colors=['#275682','#2f6459','#554d7a','#83503b']
+fig = plt.figure(figsize=(8.65,8.5), facecolor='white')
+ax=fig.add_axes([0,0,1,1]); ax.set(xlim=(0,640),ylim=(630,0)); ax.axis('off')
+def rect(x,y,w,h,edge,face,r=5,lw=1):
     ax.add_patch(FancyBboxPatch((x,y),w,h,boxstyle=f'round,pad=0,rounding_size={r}',
-                                facecolor=face,edgecolor=edge,linewidth=lw,zorder=2))
+                                   fc=face,ec=edge,lw=lw,zorder=2))
+def text(x,y,s, size=10.8,c='#1c2e3a',bold=False,ha='left'):
+    ax.text(x,y,s,fontsize=size,va='center',ha=ha,c=c,weight='bold' if bold else 'normal',zorder=3)
+def module(x,y,w,h,title,i):
+    rect(x,y,w,h,'#bccbd4','#ffffff')
+    rect(x+6,y+6,w-12,25,colors[i],'#f3f7f9')
+    text(x+14,y+19,title,13,colors[i],True)
+    text(x+w/2,y+h-11,'('+chr(65+i)+')',11,colors[i],True,'center')
+def box(x,y,w,h,label,detail,i, emphasis=False):
+    rect(x,y,w,h,colors[i], '#e8f0f4' if emphasis else '#f8fafb')
+    if detail:
+        text(x+w/2,y+h*.33,label,11,colors[i],True,'center')
+        text(x+w/2,y+h*.72,detail,9.7,'#364755',False,'center')
+    else: text(x+w/2,y+h*.5,label,10.4,colors[i],True,'center')
+def arrow(x,y,xx,yy):
+    ax.add_patch(FancyArrowPatch((x,y),(xx,yy),arrowstyle='-|>', mutation_scale=7, lw=1, color='#607681',
+                                 shrinkA=.7, shrinkB=.7, zorder=2.5))
+module(8,8,307,377,'ADNI-GO and ADNI2 source screen',0)
+module(325,8,307,377,'Selection of the primary cohort',1)
+module(8,397,307,225,'Predictor sets at the MRI landmark',2)
+module(325,397,307,225,'Eligibility sensitivity analyses',3)
+stages=[
+    ('ADNI-GO or ADNI2 records','Unique participants'),
+    ('New entrants','REGISTRY baseline enrolment'),
+    ('Clinical, cognitive and MRI screen','MMSE 26–30; global CDR 0 or 0.5; CDR-SB ≤2.5'),
+    ('Positive amyloid PET','282 within 180 days and 2 PET exceptions'),
+    ('Biofluid and genetic measurements','Dated NfL, p-tau181 and CSF Aβ; PHS and APOE'),
+    ('Dated diagnostic follow-up','At least one valid follow-up after baseline')]
+for i,(n,(name,detail)) in enumerate(zip(steps,stages)):
+    y=52+i*51
+    box(24,y,275,39,f'{name}  ·  {n:,}',detail,0,i==5)
+    if i<5:
+        arrow(161.5,y+39,161.5,y+51)
+        text(176,y+45,f'{n-steps[i+1]:,} excluded',8.7,'#475963')
+text(161.5,353,'ADNI exports and two documented PET exceptions',9.1,'#475963',False,'center')
+box(346,52,265,38,f'Source cohort  ·  {len(source)}','First ADNI baseline',1)
+ax.plot([478.5,478.5],[90,96],color='#607681',lw=1,zorder=2.5)
+ax.plot([378.5,578.5],[96,96],color='#607681',lw=1,zorder=2.5)
+for branch in (378.5,478.5,578.5):
+    arrow(branch,96,branch,102)
+box(341,102,75,32,f'Normal · {d.CN}','',1)
+box(420,102,117,32,f'MCI · {d.MCI}','',1,True)
+box(541,102,75,32,f'Dementia · {d.Dementia}','',1)
+sub=[(counts['timed_plasma'],'Dated outcomes and plasma','One undated dementia diagnosis'),
+     (counts['followup_after_landmark'],'Qualifying MRI and follow-up','26 without an eligible selected scan'),
+     (counts['n'],'Complete primary predictors','One without eligible FAQ')]
+y=145
+for n,name,detail in sub:
+    arrow(478.5,y-11,478.5,y)
+    box(346,y,265,39,f'{name}  ·  {n}',detail,1,n==counts['n'])
+    y+=50
+arrow(478.5,284,478.5,295)
+box(346,295,265,43,f'{counts["events"]} events overall  ·  {counts["events_3y"]} by year 3','MRI landmark: latest baseline, blood draw or scan',1,True)
+panels=[('Clinical','Demographics, history, APOE, FAQ and RAVLT'),('Add plasma','p-tau181 and NfL'),
+        ('Add MRI','Hippocampal volume / ICV'),('Add PHS','Polygenic hazard score')]
+for i,(name,detail) in enumerate(panels):
+    y=438+33*i
+    box(24,y,275,29,name,detail,2,i==0)
+    if i<3: arrow(161.5,y+29,161.5,y+33)
+text(161.5,578,'With and without CDR-SB  ·  Identical validation folds',9.5,colors[2],True,'center')
+text(161.5,591,'10 repeats of nested cross-validation',9.5,colors[2],False,'center')
+exp=pd.read_csv(results/'secondary_expanded_performance.csv').iloc[0]
+strict=pd.read_csv(results/'secondary_pet_known_performance.csv').iloc[0]
+box(346,439,265,39,f'Expanded MCI cohort  ·  {int(exp.n)}','Includes 21 additional eligible participants',3)
+arrow(478.5,478,478.5,491)
+box(346,491,265,42,f'Comparison through the MRI predictor set','Identical specifications in the two cohorts',3)
+arrow(478.5,533,478.5,546)
+box(346,546,265,39,f'Positive PET by the landmark  ·  {int(strict.n)}',
+    f'{int(strict.events_3y)} recorded dementia events by year 3',3)
+name='Figure_1_cohort_flow'
+fig.savefig(folder/(name+'.svg'),metadata={'Date':None})
+fig.savefig(folder/'TIFF'/(name+'.tiff'),dpi=1200,pil_kwargs={'compression':'tiff_lzw'})
+fig.savefig(folder/'preview'/(name+'.png'),dpi=190)
 
-def text(x,y,value,*,size=11,color=ink,bold=False,ha='left'):
-    ax.text(x,y,value,ha=ha,va='center',fontsize=size,color=color,
-            fontweight='bold' if bold else 'normal',zorder=4)
-
-def route(points,color=muted,ls='-',head=True):
-    if len(points)>2:
-        ax.plot(*zip(*points[:-1]),color=color,linewidth=.94,linestyle=ls,zorder=1,
-                solid_capstyle='round',solid_joinstyle='round')
-    start,end=points[-2:]
-    if head:
-        ax.add_patch(FancyArrowPatch(start,end,arrowstyle='-|>',mutation_scale=9,
-                                     shrinkA=0,shrinkB=0,color=color,linewidth=.94,
-                                     linestyle=ls,zorder=3))
-    else:
-        ax.plot((start[0],end[0]),(start[1],end[1]),color=color,linewidth=.94,linestyle=ls,zorder=1)
-
-def module(x,y,w,h,title,panel,palette):
-    edge, tint, _=palette
-    ax.add_patch(Rectangle((x,y),w,h,facecolor='white',edgecolor='#c8d5df',linewidth=.85,zorder=0))
-    rounded(x+6,y+6,w-12,23,tint,edge,r=4)
-    text(x+13,y+17.5,title,size=13,bold=True,color=edge)
-    text(x+w/2,y+h-9,panel,size=10.5,color=edge,ha='center',bold=True)
-
-def card(x,y,w,h,title,detail=(),*,palette=blue,highlight=False):
-    edge,tint,pale=palette
-    rounded(x,y,w,h,tint if highlight else pale,edge,r=4)
-    if not detail:
-        text(x+w/2,y+h/2,title,size=11.6,bold=True,ha='center')
-        return
-    heading_y = y + (h-(14+12*len(detail)))/2 + 7
-    text(x+w/2,heading_y,title,size=11.45,bold=True,ha='center')
-    for i,line in enumerate(detail):
-        text(x+w/2,heading_y+13+i*12,line,size=10.3,color=muted,ha='center')
-
-def screening(x,y,w,title,count,detail,*,highlight=False):
-    edge,tint,pale=blue
-    rounded(x,y,w,31,tint if highlight else pale,edge,r=4)
-    count_width=47
-    rounded(x+w-count_width-4,y+5,count_width,21,'white',edge,lw=.6,r=4)
-    text(x+w-count_width/2-4,y+15.5,f'n = {count}',size=11,color=edge,bold=True,ha='center')
-    text(x+7,y+9.5,title,size=11.35,bold=True)
-    text(x+7,y+22,detail,size=9.7,color=muted)
-
-module(8,8,244,295,'Source cohort screening','(A)',blue)
-module(278,8,244,295,'Longitudinal analysis cohorts','(B)',teal)
-module(8,316,514,151,'Primary model comparison and validation','(C)',indigo)
-
-screen_rows = [
-    ('ADNI source roster',940,'New ADNI-GO / ADNI2 (baseline visit)'),
-    ('First eligibility screen',810,'130 excluded'),
-    ('Visit matching',732,'Clinical, cognitive, imaging (±180 days)'),
-    ('Amyloid PET screen',731,'1 excluded at this step'),
-    ('Biomarker availability',461,'NfL, p-tau181, CSF Aβ, PHS, APOE'),
-    ('Final study cohort',189,'Follow-up diagnosis, 32 complete inputs'),
-]
-row_y=[46,85,124,163,202,241]
-for i,((title,n,detail),y) in enumerate(zip(screen_rows,row_y)):
-    screening(16,y,228,title,n,detail,highlight=i in (0,5))
-    if i:
-        route([(130,row_y[i-1]+31),(130,y)],blue[0])
-
-route([(244,257),(264,257),(264,64),(287,64)],blue[0])
-card(287,46,226,35,'Entry diagnosis (n = 189)',
-     ('ADNI-GO n = 35  ·  ADNI2 n = 154',),palette=teal,highlight=True)
-centres=[320,400,480]
-route([(400,81),(400,89),(centres[0],89),(centres[0],99)],teal[0])
-route([(400,89),(centres[2],89),(centres[2],99)],teal[0])
-route([(400,89),(400,99)],teal[0])
-for x,w,title,n,color in [(287,66,'MCI',147,teal),(360,80,'Normal cognition',37,neutral),(447,66,'Dementia',5,neutral)]:
-    rounded(x,99,w,37,color[1] if color==teal else color[2],color[0],r=4)
-    text(x+w/2,110,title,size=9.8 if n==37 else 11.3,bold=True,ha='center')
-    text(x+w/2,124,f'n = {n}',size=10.5,color=color[0],ha='center')
-route([(320,136),(320,168)],teal[0])
-route([(320,150),(348,150)],teal[0],ls='--',head=False)
-text(353,151,'1 undated dementia record',size=9.4,color=muted)
-card(287,168,226,36,f"Timed plasma cohort (n = {counts['timed_plasma']})",
-     (f"{counts['eligible_mri']} with an eligible MRI scan",),palette=teal)
-route([(400,204),(400,228)],teal[0])
-text(408,211,'1 without follow-up after MRI',size=8.3,color=muted)
-text(408,221,'1 without an eligible FAQ score',size=8.3,color=muted)
-card(287,228,226,48,f"Primary MRI landmark (n = {counts['n']})",
-     (f"{counts['events']} events overall", f"{counts['events_3y']} events by three years"),
-     palette=teal,highlight=True)
-route([(513,254),(524,254),(524,306),(435,306),(435,316)],teal[0])
-
-for x,w,title,detail in [
-    (16,118,'Clinical',('RAVLT and FAQ',)),
-    (143,117,'+ Plasma',('p-tau181 and NfL',)),
-    (269,117,'+ MRI',('Hippocampus / ICV',)),
-    (395,119,'+ PHS',('Polygenic hazard score',)),
-]:
-    card(x,349,w,36,title,detail,palette=indigo,highlight=True)
-for a,b in [(134,143),(260,269),(386,395)]:
-    route([(a,367),(b,367)],indigo[0])
-text(267,395,'Each model fitted with and without CDR-SB',ha='center',bold=True,size=10.5)
-card(16,409,244,36,'Repeated nested cross-validation',
-     ('10 repeats of five outer folds  ·  four inner folds',),palette=indigo)
-card(270,409,244,36,'Three-year performance',
-     ('Out-of-fold estimates  ·  200 participant bootstraps',),palette=indigo)
-route([(260,426),(270,426)],indigo[0])
-
-stem='Figure_1_cohort_flow'
-fig.savefig(out/f'{stem}.svg',metadata={'Date':None})
-if args.preview:
-    fig.savefig(out/f'{stem}.png',dpi=300)
-fig.savefig(out/'TIFF'/f'{stem}.tiff',dpi=1200,pil_kwargs={'compression':'tiff_lzw'})

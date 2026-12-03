@@ -46,9 +46,9 @@ def distributions(d, label, prediction, weight=None):
 
 long = pd.read_csv(source/"landmark_oof.csv")
 binary = pd.read_csv(source/"binary_csf/oof_predictions.csv")
-assert binary.RID.nunique() == 151
+assert binary.RID.nunique() > 0
 assert long.groupby(["repeat","model"]).size().eq(long.ID.nunique()).all()
-assert binary.groupby(["repeat","feature_set","algorithm"]).size().eq(151).all()
+assert binary.groupby(["repeat","feature_set","algorithm"]).size().eq(binary.RID.nunique()).all()
 binary=binary.loc[binary.feature_set.eq("M6-CSF")]
 levels = ["Clinical", "Plasma", "MRI", "PHS"]
 longitudinal = distributions(long, "model", "prediction", "ipcw")

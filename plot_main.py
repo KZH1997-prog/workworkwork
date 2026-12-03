@@ -1,11 +1,13 @@
 """Plot three-year AUC and paired increments for the MRI-landmark models."""
 
 import argparse
+import subprocess
 from pathlib import Path
 
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+from matplotlib import font_manager
 import numpy as np
 import pandas as pd
 
@@ -20,6 +22,9 @@ args = parser.parse_args()
 if args.preview:
     args.preview.mkdir(parents=True, exist_ok=True)
 
+for name in set(subprocess.check_output(['fc-list','-f','%{file}\n','Times New Roman'],text=True).splitlines()):
+    font_manager.fontManager.addfont(name)
+assert font_manager.findfont('Times New Roman',fallback_to_default=False)
 plt.rcParams.update({"font.family":"Times New Roman","font.size":12,
                      "svg.fonttype":"none","axes.spines.top":False,"axes.spines.right":False,
                      "axes.spines.left":False})

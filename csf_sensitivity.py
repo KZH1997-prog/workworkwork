@@ -7,11 +7,13 @@ from longitudinal import OUT, data, evaluate
 d, design = data('csf')
 rows = []
 for name, keep, horizon, conditional in [
-    ('AD dementia only', d.cause.ne(2).to_numpy(), 3, False),
+    ('AD dementia only', np.ones(len(d), dtype=bool), 3, False),
     ('Conditional censoring weights', np.ones(len(d), dtype=bool), 3, True),
     ('Two-year horizon', np.ones(len(d), dtype=bool), 2, False),
 ]:
     sample = d.loc[keep].reset_index(drop=True)
+    if name == 'AD dementia only':
+        sample = sample.assign(event=sample.event.where(sample.cause.ne(2), 0))
     matrices = {model: values[keep] for model, values in design.items()}
     result, _ = evaluate(sample, matrices, list(matrices), 10, np.ones(len(sample), dtype=int),
                          261112, horizon, conditional, True)

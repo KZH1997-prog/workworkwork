@@ -32,8 +32,8 @@ class IntracranialRatios(binary.Ratios):
 
 
 def load_data():
-    model = pd.read_excel(ROOT / 'input/binary_model_inputs.xlsx').rename(columns=RAW_CSF)
-    mapping = pd.read_csv(ROOT / 'input/mri_scan_inputs.csv').set_index('RID')
+    model = pd.read_excel(ROOT / 'input/model222.xlsx').rename(columns=RAW_CSF)
+    mapping = pd.read_csv(ROOT / 'results/mri_replacement_linkage.csv').set_index('RID')
     assert mapping.index.is_unique and mapping.OVERALLQC.eq('Pass').all()
     X = model[model.ID.isin(mapping.index)].reset_index(drop=True)
     for name in ['HippocampusVolume', 'EntorhinalVolume', 'FusiformVolume',
@@ -85,7 +85,7 @@ def run_fold(rep, fold, train, test, X, y):
 
 
 def summarize(pred, y):
-    weights = boot_weights(y)
+    weights = boot_weights(y, B=1000)
     summary, contrasts, calibration = [], [], []
     for alg in ALGORITHMS:
         pairs = {}
