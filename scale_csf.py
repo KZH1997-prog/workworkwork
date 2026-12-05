@@ -1,11 +1,15 @@
+from concurrent.futures import ProcessPoolExecutor
+import json
 from pathlib import Path
+import sys
+import os
 from zipfile import ZipFile
 
 import numpy as np
 import pandas as pd
 
 from feature_sets import BASE, PLASMA, CSF, DEMO, RAW_CSF
-from longitudinal import OUT
+from longitudinal import OUT, evaluate
 
 ROOT = OUT.parent
 ALTERNATIVE = ['MMSE', 'FAQTOTAL', 'AVDEL30MIN']
@@ -71,3 +75,46 @@ def load_data():
     }
     return d, design, cohort_summary
 
+
+def bootstrap(draw):
+    rng = np.random.default_rng(831021 + draw)
+    mult = rng.multinomial(len(cohort), np.full(len(cohort), 1 / len(cohort)))
+    estimates, _ = evaluate(cohort, design, MODELS, 10, mult, 99121 + 100 * draw)
+    return estimates.groupby('model').mean(numeric_only=True).drop(columns='repeat').assign(draw=draw).reset_index()
+
+
+if __name__ == '__main__':
+    cohort, design, cohort_summary = load_data()
+    (OUT / 'scale_csf_cohort_summary.json').write_text(json.dumps(cohort_summary, indent=2))
+    cohort.to_csv(OUT / 'cohort_scales_csf.csv', index=False)
+    print(cohort_summary, flush=True)
+    estimates, predictions = evaluate(cohort, design, MODELS, 10, np.ones(len(cohort), dtype=int), 261112, calibrate=True)
+    predictions = pd.concat(predictions, ignore_index=True)
+    assert len(predictions) == len(cohort) * len(MODELS) * 10
+    assert not predictions.duplicated(['ID', 'repeat', 'model']).any()
+    assert predictions.groupby(['ID', 'repeat'])[['fold', 'y', 'ipcw']].nunique().eq(1).all().all()
+    assert predictions.groupby(['repeat', 'model']).fold.nunique().eq(5).all()
+    predictions.to_csv(OUT / 'oof_scales_csf.csv', index=False)
+    estimates.to_csv(OUT / 'repeat_scales_csf.csv', index=False)
+    means = estimates.groupby('model').mean(numeric_only=True).drop(columns='repeat')
+    means.to_csv(OUT / 'scale_csf_performance.csv')
+    print(means.round(4).to_string(), flush=True)
+    with ProcessPoolExecutor(max_workers=int(os.environ.get('BOOT_JOBS', '4'))) as pool:
+        draws = []
+        for result in pool.map(bootstrap, range(int(sys.argv[1]))):
+            draws.append(result)
+            if len(draws) % 10 == 0:
+                print('Completed bootstrap draws:', len(draws), flush=True)
+    draws = pd.concat(draws, ignore_index=True)
+    draws.to_csv(OUT / 'scale_csf_bootstrap.csv', index=False)
+    differences = []
+    for metric in ['AUC', 'Brier', 'Log loss']:
+        by_draw = draws.pivot(index='draw', columns='model', values=metric)
+        assert len(by_draw) == int(sys.argv[1]) and by_draw.notna().all().all()
+        for target, reference in PAIRS:
+            lo, hi = (by_draw[target] - by_draw[reference]).quantile([.025, .975])
+            differences.append(dict(target=target, reference=reference, metric=metric,
+                                    delta=means.at[target, metric] - means.at[reference, metric], lo=lo, hi=hi))
+    result = pd.DataFrame(differences)
+    result.to_csv(OUT / 'scale_csf_deltas.csv', index=False)
+    print(result.round(4).to_string(index=False), flush=True)

@@ -12,7 +12,7 @@ from sklearn.metrics import roc_auc_score
 from sklearn.model_selection import StratifiedKFold
 
 OUT = Path(__file__).resolve().parents[1] / 'results'
-PENALTIES = [0.003, 0.03, 0.3, 3.0]
+PENALTIES = [0.003, 0.03, 0.3, 3.0, 30.0, 300.0]
 DEMO = ['Age', 'Gender', 'Education', 'APOE4', 'CVDHis', 'HPHis', 'DMHis', 'HLHis',
         'Alcohol', 'Smoking', 'Race', 'Marriage']
 COG = ['MMSE', 'CDRSB', 'CDGLOBAL']
@@ -28,6 +28,8 @@ SPECS = {'Cdem': DEMO + COG, 'Timed-bio': DEMO + TIMED, 'Timed-full': DEMO + TIM
 def data(name):
     source = name if name in ('linked','csf') else 'nfl'
     df = pd.read_csv(OUT / f'cohort_{source}.csv').rename(columns=RAW_CSF)
+    if name == 'ad':
+        df = df.loc[~df.cause.eq(2)].reset_index(drop=True)
     names = set(PLAN[name][1]) if name in PLAN else set(PLAN['main'][1])
     if source == 'linked':
         for region in ['Hippocampus', 'Entorhinal', 'Fusiform']:
@@ -207,8 +209,11 @@ def evaluate(df, design, names, repeats, mult, seed, h=3, conditional=False, cal
 
 PLAN = {
     'main': ('nfl', ['Cdem', 'Timed-bio', 'Timed-full', 'P3', 'P5'], 3, False),
+    'ad': ('ad', ['Cdem', 'Timed-bio', 'Timed-full', 'P3', 'P5'], 3, False),
     'csf': ('csf', ['Cdem','Cdem-P','Cdem-PC'], 3, False),
     'linked': ('linked', ['Cdem','M3','M3-CSF','M5','M5-CSF','M5G','M5G-CSF','M6','M6-CSF','P3','P5','P6'], 3, False),
+    'conditional': ('nfl', ['Cdem', 'Timed-bio', 'Timed-full', 'P3', 'P5'], 3, True),
+    'two_year': ('nfl', ['Cdem', 'Timed-bio', 'Timed-full', 'P3', 'P5'], 2, False),
 }
 
 def run_scenario(name):
@@ -218,6 +223,16 @@ def run_scenario(name):
     out.to_csv(OUT / f'repeat_{name}.csv', index=False)
     pd.concat(pred).to_csv(OUT / f'oof_{name}.csv', index=False)
     return name, len(df), out.groupby('model').AUC.mean().to_dict()
+
+def bootstrap(args):
+    k, scenario = args
+    src, names, h, conditional = PLAN[scenario]
+    df, design = data(src)
+    rng = np.random.default_rng(831021+k)
+    mult = rng.multinomial(len(df), np.full(len(df), 1/len(df)))
+    out, _ = evaluate(df, design, names, 10, mult, 99121+100*k, h, conditional)
+    return out.groupby('model').mean(numeric_only=True).drop(columns='repeat').assign(draw=k).reset_index()
+
 if __name__ == '__main__':
     if sys.argv[1] == 'estimate':
         scenarios = sys.argv[2:] or list(PLAN)
@@ -225,3 +240,14 @@ if __name__ == '__main__':
             for result in pool.map(run_scenario, scenarios):
                 print(result, flush=True)
         (OUT / 'model_features.json').write_text(json.dumps(SPECS, ensure_ascii=False, indent=2))
+    elif sys.argv[1] == 'bootstrap':
+        total = int(sys.argv[2])
+        scenario = sys.argv[3] if len(sys.argv) > 3 else 'main'
+        filename = 'pipeline_bootstrap.csv' if scenario == 'main' else f'pipeline_{scenario}.csv'
+        with ProcessPoolExecutor(max_workers=int(os.environ.get('BOOT_JOBS', '4'))) as pool:
+            rows = []
+            for row in pool.map(bootstrap, [(k, scenario) for k in range(total)]):
+                rows.append(row)
+                if len(rows) % 10 == 0 or len(rows) == total:
+                    pd.concat(rows).to_csv(OUT / filename, index=False)
+                    print('Completed bootstrap draws:', len(rows), flush=True)

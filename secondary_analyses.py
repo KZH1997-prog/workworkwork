@@ -10,19 +10,13 @@ from zipfile import ZipFile
 import numpy as np
 import pandas as pd
 
-from analysis_design import CDR, FAQ_RAVLT, MMSE_ONLY, PRIMARY, PRIMARY_CDR, encode
+from crossfit_references import CDR, FAQ_RAVLT, MMSE_ONLY, PRIMARY, PRIMARY_CDR, encode
 from feature_sets import COG, DEMO, RAW_CSF
-from landmark_models import CONTRASTS, MODELS, SCENARIOS, analysis_data, scenario
-from longitudinal import OUT, PLAN, evaluate
-from adni_eligibility import HISTORY, dates, model_inputs, read_exports, tab, threshold_eligible
+from landmark_models import BOOTSTRAPPED, CONTRASTS, MODELS, SCENARIOS, analysis_data, scenario
+from longitudinal import OUT, PLAN, evaluate, metrics
+from prepare_cohort_review import HISTORY, dates, model_inputs, read_exports, tab, threshold_eligible
 from scale_csf import MODELS as SCALE_MODELS, PAIRS as SCALE_PAIRS, load_data
-from feature_sets import PRIMARY_PAIRS, MRI_PAIRS
-
-refs = {
-    'linked': MRI_PAIRS,
-    'csf': PRIMARY_PAIRS,
-    'timed': [('Timed-full', 'Cdem'), ('Timed-full', 'Timed-bio'), ('P5', 'P3')],
-}
+from summarize import refs
 
 INPUT = OUT.parent / 'input'
 DRAWS = 1000
@@ -156,7 +150,7 @@ def main():
     full = {PRIMARY:DEMO + ['FAQTOTAL','AVDEL30MIN'], PRIMARY_CDR:DEMO + ['FAQTOTAL','AVDEL30MIN','CDRSB'],
             CDR:DEMO + COG, MMSE_ONLY:DEMO + ['MMSE']}
     linked = pd.read_csv(OUT / 'cohort_linked.csv', parse_dates=['index_date', 'end']).rename(columns=RAW_CSF)
-    with ZipFile(INPUT / 'supplement.zip') as archive:
+    with ZipFile(INPUT / 'cognitive_assessments.zip') as archive:
         from scale_csf import extract
         for prefix, score, maximum in [('FAQ_', 'FAQTOTAL', 30), ('NEUROBAT_', 'AVDEL30MIN', 15)]:
             scores, _ = extract(archive, prefix, score, maximum, linked)

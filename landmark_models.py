@@ -35,7 +35,7 @@ CONTRASTS = [
 
 def analysis_data():
     plasma = pd.read_csv(OUT/'cohort_nfl.csv', parse_dates=['index_date', 'base', 'end', 'cdr', 'nfl', 'ptau'])
-    scans = pd.read_csv(OUT/'mri_replacement_linkage.csv', parse_dates=['scan_date'])
+    scans = pd.read_csv(ROOT/'input/mri_scan_inputs.csv', parse_dates=['scan_date'])
     assert plasma.ID.is_unique and scans.RID.is_unique
     assert scans.OVERALLQC.eq('Pass').all()
     mri_fields = ['RID', 'scan_date', 'HippocampusVolume', 'IntracranialVolume']
@@ -48,7 +48,7 @@ def analysis_data():
     assert timed.eq(data.index_date).all()
     data['index_date'] = data[['base', 'nfl', 'ptau', 'scan_date']].max(axis=1)
     assert data.cdr.le(data.index_date).all()
-    with ZipFile(ROOT/'input/supplement.zip') as archive:
+    with ZipFile(ROOT/'input/cognitive_assessments.zip') as archive:
         faq, _ = extract(archive, 'FAQ_', 'FAQTOTAL', 30, data)
         memory, _ = extract(archive, 'NEUROBAT_', 'AVDEL30MIN', 15, data)
     has_followup = data.end.gt(data.index_date)
@@ -117,6 +117,7 @@ SCENARIOS = {
     'Four-year horizon': ('all', 4, False),
 }
 DRAWS = int(os.environ.get('BOOT_DRAWS', '1000'))
+BOOTSTRAPPED = ('Non-AD dementia censored', 'Non-AD dementia as competing event')
 SEED = 831021
 
 
@@ -128,6 +129,57 @@ def scenario(data, matrices, handling, horizon, conditional):
         sample = data.assign(event=data.event.where(~nonad, 0))
         competing = nonad.astype(int) if handling == 'competing' else None
     return sample, matrices, competing, horizon, conditional
+
+
+def sensitivity(data, matrices, draws=DRAWS):
+    point, samples = [], []
+    with ProcessPoolExecutor(max_workers=int(os.environ.get('BOOT_JOBS', '8')),
+                             initializer=initialize, initargs=(data, matrices)) as pool:
+        tasks = [(draw, name) for name in BOOTSTRAPPED for draw in range(draws)]
+        for count, row in enumerate(pool.map(sensitivity_bootstrap, tasks, chunksize=4), 1):
+            samples.append(row)
+            if count % 1000 == 0:
+                pd.concat(samples, ignore_index=True).to_csv(OUT/'landmark_sensitivity_bootstrap.csv', index=False)
+                print(f'Completed sensitivity bootstrap draws: {count} of {len(tasks)}', flush=True)
+    boot = pd.concat(samples, ignore_index=True)
+    boot.to_csv(OUT/'landmark_sensitivity_bootstrap.csv', index=False)
+    contrasts = []
+    for name, (handling, horizon, conditional) in SCENARIOS.items():
+        sample, matrices, competing, _, _ = scenario(data, matrices, handling, horizon, conditional)
+        estimates, _ = evaluate(sample, matrices, MODELS, 10, np.ones(len(sample), dtype=int),
+                                261112, horizon, conditional, True, competing)
+        means = estimates.groupby('model').mean(numeric_only=True).drop(columns='repeat')
+        point.append(means.assign(scenario=name, n=len(sample), horizon=horizon,
+                                  events=int((sample.event.eq(1)&sample.time.le(horizon)).sum()),
+                                  early_censored=int((sample.event.eq(0)&sample.time.le(horizon)).sum()),
+                                  ).reset_index())
+        if name not in BOOTSTRAPPED:
+            continue
+        part = boot.loc[boot.scenario.eq(name)]
+        for metric in ('AUC', 'Brier', 'Log loss'):
+            pivot = part.pivot(index='draw', columns='model', values=metric).loc[:, list(MODELS)]
+            assert len(pivot) == draws and pivot.notna().all().all()
+            for target, reference in CONTRASTS:
+                lo, hi = (pivot[target]-pivot[reference]).quantile([.025,.975])
+                contrasts.append(dict(scenario=name, target=target, reference=reference, metric=metric,
+                                      estimate=means.at[target,metric]-means.at[reference,metric], lo=lo, hi=hi))
+    table = pd.concat(point, ignore_index=True)
+    table.to_csv(OUT/'landmark_sensitivity.csv', index=False)
+    pd.DataFrame(contrasts).to_csv(OUT/'landmark_sensitivity_contrasts.csv', index=False)
+    print(table[['scenario','model','n','horizon','events','AUC','Brier']].round(4).to_string(), flush=True)
+
+
+def sensitivity_bootstrap(task):
+    draw, name = task
+    handling, horizon, conditional = SCENARIOS[name]
+    sample, matrices, competing, _, _ = scenario(cohort, design, handling, horizon, conditional)
+    rng = np.random.default_rng(SEED + draw)
+    weights = rng.multinomial(len(sample), np.full(len(sample), 1 / len(sample)))
+    estimates, _ = evaluate(sample, matrices, MODELS, 10, weights, 99121 + 100 * draw,
+                            horizon, conditional, False, competing)
+    row = estimates.groupby('model').mean(numeric_only=True).drop(columns='repeat')
+    row['draw'], row['scenario'] = draw, name
+    return row.reset_index()
 
 
 def summarize(draws=DRAWS):
@@ -154,7 +206,7 @@ def summarize(draws=DRAWS):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('operation', choices=['estimate','bootstrap','summarize'])
+    parser.add_argument('operation', choices=['estimate','bootstrap','sensitivity','summarize'])
     args = parser.parse_args()
     if args.operation == 'summarize':
         summarize()
@@ -162,11 +214,12 @@ def main():
     data, matrices, counts = analysis_data()
     if args.operation == 'estimate':
         estimate(data, matrices, counts)
+    elif args.operation == 'sensitivity':
+        sensitivity(data, matrices)
     else:
         path = OUT/'landmark_bootstrap.csv'
         rows = [pd.read_csv(path)] if path.exists() else []
-        complete = set(rows[0].draw) if rows else set()
-        todo = sorted(set(range(DRAWS)) - complete)
+        todo = [draw for draw in range(DRAWS) if not rows or draw not in set(rows[0].draw)]
         with ProcessPoolExecutor(max_workers=int(os.environ.get('BOOT_JOBS', '8')),
                                  initializer=initialize, initargs=(data, matrices)) as pool:
             for draw, result in zip(todo, pool.map(bootstrap, todo)):
